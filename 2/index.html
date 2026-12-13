@@ -185,7 +185,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
       <details>
         <summary>Comment lire une fiche</summary>
         <ol class="small">
-          <li><b>Signal confirmé</b> : le prix est revenu sur la moyenne et a refermé dans le sens. L'entrée est le prix de cette bougie, le stop est au-delà du repli. <b>Tendance</b> : le sens seulement. Pas d'entrée, pas de stop, pas d'objectif.</li>
+          <li><b>15 minutes</b> : l'ordre n'existe que si les 4 heures et les 15 minutes vont dans le même sens, et que les deux sont en tendance. L'entrée et le stop viennent des 15 minutes. Les trois objectifs sont à 1, 2 et 3 fois le stop. Le trade reste ouvert après le premier objectif. Le stop du message ne change pas.</li>
           <li>Le pourcentage est la part de trades gagnants de ce type sur ce marché, sur les ~80 derniers jours.</li>
           <li>Les trois objectifs sont à 1, 2 et 3 fois la distance du stop. Le stop du message ne change pas. Le pourcentage du cercle est le passé de ce type de repli, pas une promesse sur le troisième objectif.</li>
           <li>Le trade se ferme au plus tard au bout de 4 jours.</li>
@@ -361,11 +361,40 @@ const Engine = (() => {
     rep.state = "attente"; rep.near = Math.abs(rep.price - rep.e20) <= rep.atr;
     return rep;
   }
+  /* Entrée en 15 minutes, seulement si les 4 heures vont dans le même sens. */
+  function attach15(mk, raw, rep, now) {
+    if (!rep || !rep.dir || !Array.isArray(raw) || raw.length < CFG.warm + 5) return rep;
+    const step = 900, last = raw[raw.length - 1];
+    const live = last.t + step > now ? last : null;
+    const closed = live ? raw.slice(0, -1) : raw;
+    if (closed.length < CFG.warm + 2) return rep;
+    const weekend = mk.cls === "fx" || mk.cls === "gold";
+    const P = prep(closed), i = closed.length - 1, d15 = trend(P, i);
+    rep.panel = { dir: rep.dir, state: "tendance", strength: d15 === rep.dir ? "forte" : "faible" };
+    const drop = () => { if (rep.state === "signal") { rep.state = "attente"; rep.plan = null; } return rep; };
+    if (d15 !== rep.dir) return drop();
+    let s = null, age = 0;
+    for (age = 0; age <= 1; age++) { s = signalAt(P, i - age, weekend); if (s) break; }
+    if (!s || s.dir !== rep.dir) return drop();
+    const after = closed.slice(s.i + 1).concat(live ? [live] : []);
+    const hi = Math.max(s.entry, ...after.map(x => x.h)), lo = Math.min(s.entry, ...after.map(x => x.l));
+    const price = last.c, prog = s.dir * (price - s.entry) / s.dist;
+    if ((s.dir > 0 ? lo <= s.sl : hi >= s.sl) || (s.dir > 0 ? hi >= s.entry + s.dist : lo <= s.entry - s.dist)) return drop();
+    if (prog > 0.35 || prog < -0.3) return drop();
+    const dist = s.dist;
+    rep.state = "signal"; rep.why = null; rep.price = price; rep.score = 3;
+    rep.plan = {
+      dir: s.dir, kind: "repli", tf: "15m", entry: s.entry, sl: s.sl,
+      tp: s.entry + s.dir * dist, tp1: s.entry + s.dir * dist, tp2: s.entry + s.dir * dist * 2, tp3: s.entry + s.dir * dist * 3,
+      dist, age, prog, firedAt: s.t + step, until: s.t + step * 32, costR: mk.cost * s.entry / dist
+    };
+    return rep;
+  }
   /* Signaux actifs, du meilleur au moins bon */
   const rank = reports => reports.filter(r => r.state === "signal").sort((a, b) => b.score - a.score || a.plan.age - b.plan.age || a.plan.costR - b.plan.costR);
   const overall = reports => stats([].concat(...reports.map(r => r.trades || [])));
   const breakEven = () => 1 / (1 + CFG.rr);
-  return { STEP, CFG, mean, median, ema, prep, trend, volRatio, fxBlocked, signalAt, backtest, backtestTrend, stats, evaluate, rank, overall, breakEven };
+  return { STEP, CFG, mean, median, ema, prep, trend, volRatio, fxBlocked, signalAt, backtest, backtestTrend, stats, evaluate, attach15, rank, overall, breakEven };
 })();
 /* ===== FIN DU MOTEUR ===== */
 
@@ -461,11 +490,11 @@ if (typeof document !== "undefined") (() => {
 
   function tick() { const n = Date.now(); $("#clock").innerHTML = `${hm(n)}<br>${esc(new Date(n).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }))}`; }
 
-  async function fetchOHLC(pair) {
+  async function fetchOHLC(pair, interval = 240) {
     for (let attempt = 1; ; attempt++) {
       const ac = new AbortController(), timer = setTimeout(() => ac.abort(), 12000);
       try {
-        const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=240`, { cache: "no-store", signal: ac.signal });
+        const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${interval}`, { cache: "no-store", signal: ac.signal });
         const j = await r.json();
         if (j.error && j.error.length) throw new Error(j.error.join(", "));
         const key = Object.keys(j.result).find(k => k !== "last");
@@ -501,7 +530,7 @@ if (typeof document !== "undefined") (() => {
     });
     return derivOpening;
   }
-  function fetchDeriv(symbol) {
+  function fetchDeriv(symbol, granularity = 14400) {
     const gen = scanGen;
     const run = async () => {
       for (let attempt = 1; attempt <= 3; attempt++) {
@@ -512,7 +541,7 @@ if (typeof document !== "undefined") (() => {
           const j = await new Promise((resolve, reject) => {
             const timer = setTimeout(() => { waiters.delete(req_id); reject(new Error("délai")); }, 12000);
             waiters.set(req_id, x => { clearTimeout(timer); resolve(x); });
-            ws.send(JSON.stringify({ ticks_history: symbol, adjust_start_time: 1, count: 400, end: "latest", start: 1, style: "candles", granularity: 14400, req_id }));
+            ws.send(JSON.stringify({ ticks_history: symbol, adjust_start_time: 1, count: granularity === 900 ? 500 : 400, end: "latest", start: 1, style: "candles", granularity, req_id }));
           });
           if (j.error) throw new Error(j.error.code || j.error.message || "Deriv");
           if (!j.candles || !j.candles.length) throw new Error("vide");
@@ -536,7 +565,7 @@ if (typeof document !== "undefined") (() => {
     return { kind: "tendance", plan: r.tplan, rec: r.trendRecord };
   }
   const winPct = rec => rec && rec.n ? 100 * rec.wins / rec.n : 0;
-  const eligible = p => p && p.rec.n >= MIN_N && winPct(p.rec) >= MIN_WIN;
+  const eligible = p => p && (p.plan.tf === "15m" || (p.rec.n >= MIN_N && winPct(p.rec) >= MIN_WIN));
   const distTxt = (mk, d) => mk.pip ? Math.round(d / mk.pip) + " pips" : fmt(d, mk.dp) + (mk.cls === "synth" ? " pts" : " $");
   function lotLoss(r, d) {
     const mk = MK[r.id];
@@ -580,7 +609,7 @@ if (typeof document !== "undefined") (() => {
       ${head}
       <div><span class="call">${sell ? "Baissier" : "Haussier"}</span><span class="kind">Tendance, pas d'entrée</span></div>
       ${spark(r.spark)}
-      <p class="muted small">Le sens est là. Le prix n'est pas sur le repli, donc pas d'ordre.</p>
+      <p class="muted small">Le sens est là. ${r.panel && r.panel.strength === "faible" ? "Les 15 minutes ne vont pas dans le même sens, donc pas d'ordre." : "Le prix n'est pas au point d'entrée, donc pas d'ordre."}</p>
     </article>`;
     }
     const [rk, rl] = riskOf(r, p), loss = lotLoss(r, pl.dist);
@@ -590,7 +619,7 @@ if (typeof document !== "undefined") (() => {
     const shifted = Math.abs(r.price - pl.entry) > Math.pow(10, -mk.dp);
     return `<article class="card glass" data-dir="${pl.dir}" data-choice="${ch || ""}" style="--i:${i}">
       ${head}
-      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">3 objectifs</span></div>
+      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">${pl.tf === "15m" ? "15 min" : "3 objectifs"}</span></div>
       ${spark(r.spark)}
       <dl class="lv">
         <div><dt>Entrée</dt><dd>${fmt(pl.entry, mk.dp)}</dd></div>
@@ -599,13 +628,13 @@ if (typeof document !== "undefined") (() => {
         <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}</dd></div>
         <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}</dd></div>
       </dl>
-      <p class="muted small">Confluence ${pl.conf}/8 · H4</p>
+      <p class="muted small">${pl.tf === "15m" ? `Direction ${sell ? "baissière" : "haussière"} · Tendance · Force forte · 15 min. Le trade reste ouvert après le TP1.` : `Confluence ${pl.conf}/8 · H4`}</p>
       ${shifted ? `<p class="muted small">Entre à ${fmt(pl.entry, mk.dp)}, pas au prix actuel.</p>` : ""}
       <div class="risk" data-r="${rk}">
         <b class="lvl">${rl}</b>
         <ul>
           <li>Perte si le stop est touché : ${lossTxt}.</li>
-          <li>Par le passé, ${Math.round(100 - w)} % de ces trades ont fini perdants ou à plat (${p.rec.n} trades).</li>
+          <li>${pl.tf === "15m" ? "Le sens vient des 4 heures. L'entrée vient des 15 minutes. Ce n'est pas le pourcentage de l'ancien calcul." : `Par le passé, ${Math.round(100 - w)} % de ces trades ont fini perdants ou à plat (${p.rec.n} trades).`}</li>
           <li>Résultat moyen par trade : ${avgTxt}${w < BE ? `, sous le seuil de ${num(BE, 0)} % : gagne souvent, perd en moyenne` : ""}.</li>
           <li>À fermer au plus tard ${esc(dayHm(pl.until * 1000))}.</li>
         </ul>
@@ -655,7 +684,7 @@ if (typeof document !== "undefined") (() => {
     const conf = ok.filter(x => x.p.kind === "signal").length;
     $("#headline").textContent = !reports.some(r => r.state !== "erreur") ? "Prix illisibles." : ok.length ? `${ok.length} marché${ok.length > 1 ? "s" : ""} à ${MIN_WIN} % ou plus.` : "Rien à proposer pour l'instant.";
     $("#sub").textContent = !reports.some(r => r.state !== "erreur") ? "La source des prix ne répond pas. Vérifiez la connexion, puis actualisez."
-      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} sur repli. ` : "Aucun repli en ce moment. "}Les autres fiches donnent le sens, pas une entrée. Il faut gagner au moins ${num(BE, 0)} % des trades pour être rentable.`;
+      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min, dans le sens des 4 heures. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
   }
   let simAmt = store.get("bt.simAmt", 10), simMode = store.get("bt.simMode", "risk");
   /* Gain si l'objectif est atteint, perte si le stop est touché, moyenne d'après le passé */
@@ -685,7 +714,10 @@ if (typeof document !== "undefined") (() => {
   }
 
   function signalText(name, p, dp) {
-    return `${p.dir < 0 ? "VENTE" : "ACHAT"} ${name} · H4\nEntrée ${fmt(p.entry, dp)}\nStop ${fmt(p.sl, dp)}\nTP1 ${fmt(p.tp1, dp)}\nTP2 ${fmt(p.tp2, dp)}\nTP3 ${fmt(p.tp3, dp)}\nConfluence ${p.conf}/8`;
+    const tf = p.tf === "15m" ? "15 min" : "H4";
+    const sens = p.dir < 0 ? "VENTE" : "ACHAT";
+    const extra = p.tf === "15m" ? "Direction " + (p.dir < 0 ? "baissière" : "haussière") + "\nTendance, force forte" : "Confluence " + p.conf + "/8";
+    return `${sens} ${name} · ${tf}\n${extra}\nEntrée ${fmt(p.entry, dp)}\nStop ${fmt(p.sl, dp)}\nTP1 ${fmt(p.tp1, dp)}\nTP2 ${fmt(p.tp2, dp)}\nTP3 ${fmt(p.tp3, dp)}`;
   }
   function pushNote(key, title, body) {
     const seen = store.get("bt.seen", {});
@@ -701,10 +733,10 @@ if (typeof document !== "undefined") (() => {
     const known = new Map(live.map(x => [x.key, x]));
     for (const r of Engine.rank(reports)) {
       const p = r.plan;
-      if (!p.tp1 || (p.conf || 0) < 4) continue;
-      const mk = MK[r.id], key = r.id + ":" + p.firedAt;
-      if (!known.has(key)) known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: 0 });
-      pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · H4`, signalText(mk.name, p, mk.dp));
+      if (!p.tp1 || (p.tf !== "15m" && (p.conf || 0) < 4)) continue;
+      const mk = MK[r.id], key = r.id + ":" + p.firedAt, tf = p.tf === "15m" ? "15 min" : "H4";
+      if (!known.has(key)) known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: 0, tf });
+      pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · ${tf}`, signalText(mk.name, p, mk.dp));
     }
     const next = [];
     for (const o of known.values()) {
@@ -715,7 +747,7 @@ if (typeof document !== "undefined") (() => {
       while (k < 3 && (o.dir > 0 ? price >= targets[k] : price <= targets[k])) {
         k++;
         const moved = (targets[k - 1] - o.entry) * (o.dir < 0 ? -1 : 1);
-        pushNote(o.key + ":tp" + k, `TP${k} TOUCHÉ ${moved >= 0 ? "+" : "−"}${fmt(Math.abs(moved), o.dp)} · ${o.name}`, `${o.dir < 0 ? "VENTE" : "ACHAT"} ${o.name} · H4`);
+        pushNote(o.key + ":tp" + k, `TP${k} TOUCHÉ ${moved >= 0 ? "+" : "−"}${fmt(Math.abs(moved), o.dp)} · ${o.name}`, `${o.dir < 0 ? "VENTE" : "ACHAT"} ${o.name} · ${o.tf || "H4"}`);
       }
       o.hit = k;
       const stopped = o.dir > 0 ? price <= o.sl : price >= o.sl;
@@ -747,6 +779,14 @@ if (typeof document !== "undefined") (() => {
             const bars = mk.src === "deriv" ? await fetchDeriv(mk.id) : await fetchOHLC(mk.id);
             if (gen !== scanGen) return;
             row = Engine.evaluate(mk, bars, Date.now() / 1000);
+            if (gen === scanGen && row.dir) {
+              try {
+                const m15 = mk.src === "deriv" ? await fetchDeriv(mk.id, 900) : await fetchOHLC(mk.id, 15);
+                if (gen === scanGen) Engine.attach15(mk, m15, row, Date.now() / 1000);
+              } catch (err) {
+                if (gen !== scanGen || /annul/i.test(String(err.message))) return;
+              }
+            }
           } catch (e) {
             if (gen !== scanGen || /annul/i.test(String(e.message))) return;
             row = { id: mk.id, cls: mk.cls, state: "erreur", why: "indispo" };
