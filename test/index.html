@@ -437,7 +437,7 @@ const Engine = (() => {
     const dist = Math.abs(entry - sl), reward = Math.abs(tp - entry);
     if (!(dist >= room) || !(reward > dist)) return null;
     return {
-      dir, kind: "PALIER", entry, sl, tp, dist, age: 0, prog: 0,
+      dir, kind: "PALIER", entry, sl, tp, dist, age: 0, prog: 0, done, mates: mates.length,
       firedAt: bar.t, until: now + CFG.maxBars * STEP, costR: (cost || 0) * entry / dist,
       note: "Deuxième repli. Le prix a rejeté le niveau. Stop derrière le creux. Objectif à la zone devant."
     };
@@ -461,7 +461,22 @@ const Engine = (() => {
     if (!rep.dir) { rep.state = "neutre"; return rep; }
     rep.state = "attente"; rep.near = Math.abs(rep.price - rep.e20) <= rep.atr;
     const order = catradeOrder(closed, rep.dir, rep.price, now, mk.cost);
-    if (order) { rep.state = "signal"; rep.why = null; rep.plan = order; rep.score = 1; }
+    if (order) {
+      const R = Math.abs(order.tp - order.entry) / order.dist;
+      const bar = closed[i], range = bar.h - bar.l, body = range > 0 ? Math.abs(bar.c - bar.o) / range : 0;
+      const checks = [
+        rep.dir === order.dir,
+        order.done <= 0.15,
+        order.mates >= 3,
+        R >= 2,
+        R >= 3,
+        rep.vr != null && rep.vr >= 0.6 && rep.vr <= 1.3,
+        body >= 0.5,
+        order.dist <= rep.atr * 2.5
+      ];
+      order.conf = checks.filter(Boolean).length;
+      rep.state = "signal"; rep.why = null; rep.plan = order; rep.score = order.conf;
+    }
     return rep;
   }
   /* Signaux actifs, du meilleur au moins bon */
@@ -808,14 +823,14 @@ if (typeof document !== "undefined") (() => {
   }
   function bestSignal() {
     const list = reports.filter(r => r.state === "signal" && r.plan && r.plan.kind === "PALIER" && synthOk(r) && (famFilter === "Tout" || MK[r.id].fam === famFilter));
-    list.sort((a, b) => Math.abs(b.plan.tp - b.plan.entry) / b.plan.dist - Math.abs(a.plan.tp - a.plan.entry) / a.plan.dist);
-    return list[0] || null;
+    list.sort((a, b) => (b.plan.conf || 0) - (a.plan.conf || 0) || Math.abs(b.plan.tp - b.plan.entry) / b.plan.dist - Math.abs(a.plan.tp - a.plan.entry) / a.plan.dist);
+    return list.find(r => (r.plan.conf || 0) >= 4) || null;
   }
   function fromPlan(best) {
     const mk = MK[best.id], p = best.plan, risque = Math.abs(p.entry - p.sl);
     return {
-      key: best.id + ":" + p.firedAt, id: best.id, name: mk.name, fam: mk.fam, dir: p.dir,
-      entry: p.entry, sl: p.sl, protection0: p.sl, dp: mk.dp,
+      key: best.id + ":" + p.firedAt, id: best.id, name: mk.name, fam: mk.fam, tf: "H4", dir: p.dir,
+      entry: p.entry, sl: p.sl, protection0: p.sl, dp: mk.dp, conf: p.conf || 0,
       tp1: p.entry + p.dir * risque, tp2: p.entry + p.dir * risque * 2, tp3: p.entry + p.dir * risque * 3,
       tpAtteints: 0, filled: false, status: "cours", at: Date.now()
     };
@@ -851,9 +866,11 @@ if (typeof document !== "undefined") (() => {
         let k = open.tpAtteints || 0;
         while (k < 3 && (dir > 0 ? price >= targets[k] : price <= targets[k])) k++;
         if (k > (open.tpAtteints || 0)) {
+          const prev = open.tpAtteints || 0;
           open.tpAtteints = k;
           open.sl = open.entry;
-          notifyStep(open, `TP${k} atteint · ${open.name}`, "On ne coupe pas. La protection passe au prix d'entrée. La position continue.");
+          const moved = (targets[k - 1] - open.entry) * (dir < 0 ? -1 : 1);
+          notifyStep(open, `TP${k} TOUCHÉ ${moved >= 0 ? "+" : "−"}${fmt(Math.abs(moved), open.dp)} · ${open.name}`, prev === 0 ? "Une partie peut sortir. La protection passe au prix d'entrée. Le reste continue." : "La position continue vers l'objectif suivant.");
         }
         const hitSL = dir > 0 ? price <= open.sl : price >= open.sl;
         if (k >= 3 || hitSL) {
@@ -877,7 +894,7 @@ if (typeof document !== "undefined") (() => {
         if (!(live && tropTard(row.dir, live.price, row.entry, row.sl, row.tp2))) {
           if (live && (row.dir > 0 ? live.price <= row.entry : live.price >= row.entry)) row.filled = true;
           store.set("ctest.open", row);
-          notifyStep(row, `${row.dir < 0 ? "VENTE" : "ACHAT"} ${row.name}`, `Entrée ${fmt(row.entry, row.dp)}\nProtection ${fmt(row.protection0, row.dp)}\nTP1 ${fmt(row.tp1, row.dp)}\nTP2 ${fmt(row.tp2, row.dp)}\nTP3 ${fmt(row.tp3, row.dp)}`);
+          notifyStep(row, `${row.dir < 0 ? "VENTE" : "ACHAT"} ${row.name} · H4`, `Entrée ${fmt(row.entry, row.dp)}\nStop ${fmt(row.protection0, row.dp)}\nTP1 ${fmt(row.tp1, row.dp)}\nTP2 ${fmt(row.tp2, row.dp)}\nTP3 ${fmt(row.tp3, row.dp)}\nConfluence ${row.conf}/8`);
         }
       }
     }
@@ -894,22 +911,21 @@ if (typeof document !== "undefined") (() => {
     const px = live && live.price != null ? live.price : null;
     const waiting = px != null && !open.filled && (open.dir > 0 ? px > open.entry : px < open.entry);
     const k = open.tpAtteints || 0;
-    const etat = k > 0 ? `TP${k} atteint` : waiting ? "Signal disponible" : "En cours";
+    const etat = k > 0 ? `TP${k} touché` : waiting ? "Signal disponible" : "En cours";
     const suite = k > 0 ? `La protection est au prix d'entrée. La position continue vers le TP${Math.min(k + 1, 3)}.` : waiting ? (sell ? "L'entrée est au-dessus du prix : ordre en attente." : "L'entrée est sous le prix : ordre en attente.") : "Le prix évolue vers l'objectif.";
     const level = (label, cls, v, done) => `<div><dt>${label}${done ? " · atteint" : ""}</dt><dd class="${cls}">${fmt(v, open.dp)}</dd></div>`;
-    box.innerHTML = `<p class="alert-kicker">${esc(open.fam || "")}</p>
-      <p class="name">${esc(open.name)}</p>
+    box.innerHTML = `<p class="alert-kicker">${esc(open.name)} · H4</p>
       <p class="alert-dir ${sell ? "sell" : "buy"}">${sell ? "VENTE" : "ACHAT"}</p>
       ${px != null ? `<p class="px">${fmt(px, open.dp)}</p>` : ""}
       <span class="pill">${etat}</span>
       <div class="levels">
         ${level("Entrée", "", open.entry, false)}
-        ${level("Protection", "sl", open.sl, false)}
+        ${level("Stop", "sl", open.sl, false)}
         ${level("TP1", "tp", open.tp1, k >= 1)}
         ${level("TP2", "tp", open.tp2, k >= 2)}
         ${level("TP3", "tp", open.tp3, k >= 3)}
       </div>
-      <p class="muted small">${suite}</p>
+      <p class="muted small">Confluence ${open.conf || 0}/8. ${suite}</p>
       <button class="btn go" type="button" id="copyLevels">Copier les niveaux</button>
       <p class="muted small" id="copyMsg"></p>`;
   }
@@ -984,7 +1000,7 @@ if (typeof document !== "undefined") (() => {
     else if (b.id === "copyLevels") {
       const open = store.get("ctest.open", null) || shownAlert();
       if (!open) return;
-      const text = `${open.dir < 0 ? "VENTE" : "ACHAT"} ${open.name}\nEntrée : ${fmt(open.entry, open.dp)}\nProtection : ${fmt(open.sl, open.dp)}\nTP1 : ${fmt(open.tp1, open.dp)}\nTP2 : ${fmt(open.tp2, open.dp)}\nTP3 : ${fmt(open.tp3, open.dp)}`;
+      const text = `${open.dir < 0 ? "VENTE" : "ACHAT"} ${open.name} · H4\nEntrée ${fmt(open.entry, open.dp)}\nStop ${fmt(open.protection0 || open.sl, open.dp)}\nTP1 ${fmt(open.tp1, open.dp)}\nTP2 ${fmt(open.tp2, open.dp)}\nTP3 ${fmt(open.tp3, open.dp)}\nConfluence ${open.conf || 0}/8`;
       const done = () => { const m = $("#copyMsg"); if (m) m.textContent = "Niveaux copiés."; };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => { const m = $("#copyMsg"); if (m) m.textContent = text; });
       else { const m = $("#copyMsg"); if (m) m.textContent = text; }
