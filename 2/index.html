@@ -186,7 +186,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
         <ol class="small">
           <li><b>Signal confirmé</b> : le prix est revenu sur la moyenne et a refermé dans le sens. L'entrée est le prix de cette bougie, le stop est au-delà du repli. <b>Tendance</b> : le sens seulement. Pas d'entrée, pas de stop, pas d'objectif.</li>
           <li>Le pourcentage est la part de trades gagnants de ce type sur ce marché, sur les ~80 derniers jours.</li>
-          <li>L'objectif est à 0,75 fois la distance du stop. Il faut donc gagner au moins 57 % des trades pour être rentable. Sous ce seuil, le marché gagne souvent mais perd en moyenne.</li>
+          <li>Les trois objectifs sont à 1, 2 et 3 fois la distance du stop. Le stop du message ne change pas. Le pourcentage du cercle est le passé de ce type de repli, pas une promesse sur le troisième objectif.</li>
           <li>Le trade se ferme au plus tard au bout de 4 jours.</li>
         </ol>
       </details>
@@ -334,8 +334,22 @@ const Engine = (() => {
       else if (prog < -0.3) rep.why = "fragile";
       else {
         const dist = s.dist;
+        const tp1 = s.entry + s.dir * dist, tp2 = s.entry + s.dir * dist * 2, tp3 = s.entry + s.dir * dist * 3;
+        const bar = closed[s.i], range = bar.h - bar.l || 1;
+        const body = Math.abs(bar.c - bar.o) / range;
+        const pos = s.dir > 0 ? (bar.c - bar.l) / range : (bar.h - bar.c) / range;
+        const conf = [
+          s.kind === "repli",
+          pos >= 0.75,
+          body >= 0.5,
+          rep.vr != null && rep.vr >= 0.6 && rep.vr <= 1.3,
+          s.dist >= s.atr * 1.5 && s.dist <= s.atr * 2.5,
+          age === 0 && Math.abs(prog) <= 0.15,
+          rep.record.n >= 8 && rep.record.wins / rep.record.n >= 0.5,
+          rep.dir === s.dir
+        ].filter(Boolean).length;
         rep.state = "signal"; rep.why = null;
-        rep.plan = { dir: s.dir, kind: s.kind, entry: s.entry, sl: s.sl, tp: s.tp, dist, age, prog,
+        rep.plan = { dir: s.dir, kind: s.kind, entry: s.entry, sl: s.sl, tp: s.tp, tp1, tp2, tp3, conf, dist, age, prog,
                      firedAt: s.t + STEP, until: s.t + STEP + CFG.maxBars * STEP, costR: mk.cost * s.entry / dist };
         rep.checks = { vol: rep.vr >= 0.5 && rep.vr <= 1.5, frais: age === 0 && Math.abs(prog) <= 0.2, bilan: rep.record.n >= 8 && rep.record.net > 0 };
         rep.score = (rep.checks.vol ? 1 : 0) + (rep.checks.frais ? 1 : 0) + (rep.checks.bilan ? 1 : 0);
@@ -579,9 +593,12 @@ if (typeof document !== "undefined") (() => {
       ${spark(r.spark)}
       <dl class="lv">
         <div><dt>Entrée</dt><dd>${fmt(pl.entry, mk.dp)}</dd></div>
-        <div><dt>Stop (SL)</dt><dd class="sl">${fmt(pl.sl, mk.dp)}</dd><span>${distTxt(mk, pl.dist)}</span></div>
-        <div><dt>Objectif (TP)</dt><dd class="tp">${fmt(pl.tp, mk.dp)}</dd><span>${distTxt(mk, Math.abs(pl.tp - pl.entry))}</span></div>
+        <div><dt>Stop</dt><dd class="sl">${fmt(pl.sl, mk.dp)}</dd><span>${distTxt(mk, pl.dist)}</span></div>
+        <div><dt>TP1</dt><dd class="tp">${fmt(pl.tp1, mk.dp)}</dd></div>
+        <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}</dd></div>
+        <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}</dd></div>
       </dl>
+      <p class="muted small">Confluence ${pl.conf}/8 · H4</p>
       ${shifted ? `<p class="muted small">Entre à ${fmt(pl.entry, mk.dp)}, pas au prix actuel.</p>` : ""}
       <div class="risk" data-r="${rk}">
         <b class="lvl">${rl}</b>
@@ -605,9 +622,9 @@ if (typeof document !== "undefined") (() => {
         <dl class="sim-r" data-sim="out"></dl>
         <p class="sim-n" data-sim="note"></p>
       </details>
-      ${ch === "pris" ? `<p class="taken">Vous avez pris ce trade. Placez-le sur votre plateforme avec ces niveaux.</p><div class="choice"><button class="btn" type="button" data-undo="${key}">Annuler mon choix</button></div>`
+      ${ch === "pris" ? `<p class="taken">Vous avez pris ce trade. Placez-le sur votre plateforme avec ces niveaux.</p><div class="choice"><button class="btn" type="button" data-copy="${key}">Copier</button><button class="btn" type="button" data-undo="${key}">Annuler mon choix</button></div>`
         : ch === "passe" ? `<p class="taken">Vous avez passé ce trade.</p><div class="choice"><button class="btn" type="button" data-undo="${key}">Revoir</button></div>`
-        : `<div class="choice"><button class="btn go" type="button" data-take="${key}">Je prends</button><button class="btn" type="button" data-skip="${key}">Je passe</button></div>`}
+        : `<div class="choice"><button class="btn go" type="button" data-take="${key}">Je prends</button><button class="btn" type="button" data-skip="${key}">Je passe</button><button class="btn" type="button" data-copy="${key}">Copier</button></div>`}
     </article>`;
   }
   const OTHER = {
@@ -666,22 +683,44 @@ if (typeof document !== "undefined") (() => {
     store.set("bt.choices", choices); render(false);
   }
 
-  function notifyNew() {
+  function signalText(name, p, dp) {
+    return `${p.dir < 0 ? "VENTE" : "ACHAT"} ${name} · H4\nEntrée ${fmt(p.entry, dp)}\nStop ${fmt(p.sl, dp)}\nTP1 ${fmt(p.tp1, dp)}\nTP2 ${fmt(p.tp2, dp)}\nTP3 ${fmt(p.tp3, dp)}\nConfluence ${p.conf}/8`;
+  }
+  function pushNote(key, title, body) {
     const seen = store.get("bt.seen", {});
-    const browser = store.get("bt.notif", false) && "Notification" in window && Notification.permission === "granted";
-    for (const r of Engine.rank(reports)) {
-      const key = r.id + ":" + r.plan.firedAt; if (seen[key]) continue; seen[key] = 1;
-      const mk = MK[r.id], p = r.plan;
-      const title = `CATRADE 2 : ${p.dir < 0 ? "vendre" : "acheter"} ${mk.name}`;
-      const body = `Entrée ${fmt(p.entry, mk.dp)}\nSL ${fmt(p.sl, mk.dp)}\nTP ${fmt(p.tp, mk.dp)}`;
-      fetch("https://ntfy.sh/" + TOPIC, {
-        method: "POST",
-        headers: { Title: title, Priority: "5", Tags: "bell", Click: "https://cathep.github.io/catrade/2/" },
-        body,
-      }).catch(() => {});
-      if (browser) { try { new Notification(title, { body, icon: "icon-192.png", tag: key }); } catch (e) {} }
+    if (seen[key]) return;
+    seen[key] = 1; store.set("bt.seen", seen);
+    fetch("https://ntfy.sh/" + TOPIC, { method: "POST", headers: { Title: title, Priority: "5", Tags: "bell", Click: "https://cathep.github.io/catrade/2/" }, body }).catch(() => {});
+    if (store.get("bt.notif", false) && "Notification" in window && Notification.permission === "granted") {
+      try { new Notification(title, { body, icon: "icon-192.png", tag: key }); } catch (e) {}
     }
-    store.set("bt.seen", seen);
+  }
+  function notifyNew() {
+    const live = store.get("c2.live", []);
+    const known = new Map(live.map(x => [x.key, x]));
+    for (const r of Engine.rank(reports)) {
+      const p = r.plan;
+      if (!p.tp1 || (p.conf || 0) < 4) continue;
+      const mk = MK[r.id], key = r.id + ":" + p.firedAt;
+      if (!known.has(key)) known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: 0 });
+      pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · H4`, signalText(mk.name, p, mk.dp));
+    }
+    const next = [];
+    for (const o of known.values()) {
+      const r = reports.find(x => x.id === o.id);
+      if (!r || r.price == null) { next.push(o); continue; }
+      const price = r.price, targets = [o.tp1, o.tp2, o.tp3];
+      let k = o.hit || 0;
+      while (k < 3 && (o.dir > 0 ? price >= targets[k] : price <= targets[k])) {
+        k++;
+        const moved = (targets[k - 1] - o.entry) * (o.dir < 0 ? -1 : 1);
+        pushNote(o.key + ":tp" + k, `TP${k} TOUCHÉ ${moved >= 0 ? "+" : "−"}${fmt(Math.abs(moved), o.dp)} · ${o.name}`, `${o.dir < 0 ? "VENTE" : "ACHAT"} ${o.name} · H4`);
+      }
+      o.hit = k;
+      const stopped = o.dir > 0 ? price <= o.sl : price >= o.sl;
+      if (k < 3 && !stopped) next.push(o);
+    }
+    store.set("c2.live", next.slice(0, 40));
   }
 
   async function scan() {
@@ -737,7 +776,14 @@ if (typeof document !== "undefined") (() => {
     else if (b.dataset.take) choose(b.dataset.take, "pris");
     else if (b.dataset.skip) choose(b.dataset.skip, "passe");
     else if (b.dataset.undo) choose(b.dataset.undo, null);
-    else if (b.id === "copyTopic") {
+    else if (b.dataset.copy) {
+      const id = b.dataset.copy.split(":")[0], r = reports.find(x => x.id === id), p = r && r.plan;
+      if (!p || !p.tp1) return;
+      const text = signalText(MK[r.id].name, p, MK[r.id].dp);
+      const done = () => { $("#notifMsg").textContent = "Niveaux copiés."; };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => { $("#notifMsg").textContent = text; });
+      else $("#notifMsg").textContent = text;
+    } else if (b.id === "copyTopic") {
       const done = () => { $("#notifMsg").textContent = "Sujet copié. Dans ntfy, appuie sur + et colle-le."; };
       const text = TOPIC;
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => { $("#notifMsg").textContent = "Copie à la main : " + text; });
