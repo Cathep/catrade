@@ -85,8 +85,9 @@ button{font:inherit;color:inherit;cursor:pointer}
 .ring{--p:50;flex:none;width:68px;height:68px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--ringc) calc(var(--p)*1%),rgba(255,255,255,.1) 0)}
 .ring b{display:flex;flex-direction:column;align-items:center;justify-content:center;width:56px;height:56px;border-radius:50%;background:#101b3d;font:800 .875rem/1 var(--display);white-space:nowrap}
 .ring small{display:block;font:600 .5625rem/1 var(--text);color:var(--muted);margin-top:2px}
-.lv{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin:0}
+.lv{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin:0}
 .lv div{background:rgba(255,255,255,.06);border-radius:12px;padding:.5rem .625rem}
+.lv div:first-child{grid-column:1 / -1}
 .lv dt{font-size:.75rem;color:var(--muted)}
 .lv dd{margin:0;font:800 1rem/1.25 var(--display);letter-spacing:-.01em;word-break:break-word}
 .lv .sl{color:var(--sell)} .lv .tp{color:var(--buy)}
@@ -589,7 +590,7 @@ if (typeof document !== "undefined") (() => {
     const shifted = Math.abs(r.price - pl.entry) > Math.pow(10, -mk.dp);
     return `<article class="card glass" data-dir="${pl.dir}" data-choice="${ch || ""}" style="--i:${i}">
       ${head}
-      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">Signal confirmé</span></div>
+      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">3 objectifs</span></div>
       ${spark(r.spark)}
       <dl class="lv">
         <div><dt>Entrée</dt><dd>${fmt(pl.entry, mk.dp)}</dd></div>
