@@ -163,7 +163,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
 
   <section class="hero glass" aria-live="polite">
     <h2 id="headline">Lecture des marchés.</h2>
-    <p id="sub">Même lecture que Bero-Trade, plus les familles d'indices CATRADE. Seuls les marchés à au moins un gagnant sur deux restent en fiche.</p>
+    <p id="sub">Un ordre n'apparaît qu'en 15 minutes, dans le sens de l'heure et des 4 heures. Les autres fiches donnent seulement le sens.</p>
     <p class="status muted" id="status" role="status"></p>
   </section>
 
@@ -186,9 +186,8 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
         <summary>Comment lire une fiche</summary>
         <ol class="small">
           <li><b>15 minutes</b> : l'ordre part seulement si les 15 minutes, l'heure et les 4 heures vont dans le même sens, et si le prix est du bon côté de la moyenne 233. Le stop est celui du repli. Les objectifs sont à 1, 2 et 3 fois ce stop. Au premier, on sort la moitié. Au deuxième, un quart. Le reste va vers le troisième. Le stop écrit au départ ne change pas.</li>
-          <li>Le pourcentage est la part de trades gagnants de ce type sur ce marché, sur les ~80 derniers jours.</li>
-          <li>Les trois objectifs sont à 1, 2 et 3 fois la distance du stop. Le stop du message ne change pas. Le pourcentage du cercle est le passé de ce type de repli, pas une promesse sur le troisième objectif.</li>
-          <li>Le trade se ferme au plus tard au bout de 4 jours.</li>
+          <li>Le cercle est l'ancienne lecture en 4 heures, sur les ~80 derniers jours. Il ne mesure pas l'ordre en 15 minutes.</li>
+          <li>La date « à fermer au plus tard » écrite sur la fiche est la bonne. Pour un ordre en 15 minutes, c'est environ 8 heures après le signal.</li>
         </ol>
       </details>
       <details>
@@ -204,7 +203,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
     </section>
   </div>
 
-  <footer class="glass">CATRADE 2 reprend la lecture de Bero-Trade et y ajoute les familles d'indices. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Les pourcentages viennent du passé. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
+  <footer class="glass">CATRADE 2. Un ordre est en 15 minutes, et seulement si l'heure et les 4 heures vont dans le même sens. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
 </div>
 
 <script>
@@ -386,9 +385,13 @@ const Engine = (() => {
     const h1 = prep(fold(closed, 4)), dH1 = sideOf(h1, h1.c.length - 1);
     const e233 = ema(P.c, 233), slow = e233[i], fast = P.e20[i];
     const with233 = slow != null && fast != null && (rep.dir > 0 ? P.c[i] > slow && fast > slow : P.c[i] < slow && fast < slow);
-    rep.panel = { dir: rep.dir, state: "tendance", strength: d15 === rep.dir && dH1 === rep.dir && with233 ? "forte" : "faible" };
+    const gaps = [];
+    if (d15 !== rep.dir) gaps.push("15m");
+    if (dH1 !== rep.dir) gaps.push("1h");
+    if (!with233) gaps.push("233");
+    rep.panel = { dir: rep.dir, state: "tendance", strength: gaps.length ? "faible" : "forte", gap: gaps.join(" ") };
     const drop = () => { if (rep.state === "signal") { rep.state = "attente"; rep.plan = null; } return rep; };
-    if (d15 !== rep.dir || dH1 !== rep.dir || !with233) return drop();
+    if (gaps.length) return drop();
     let s = null, age = 0;
     for (age = 0; age <= 1; age++) { s = signalAt(P, i - age, weekend); if (s) break; }
     if (!s || s.dir !== rep.dir) return drop();
@@ -610,6 +613,16 @@ if (typeof document !== "undefined") (() => {
   }
   const keyOf = (r, p) => r.id + ":" + (p.kind === "signal" ? p.plan.firedAt : Math.floor(scannedAt / 1000 / Engine.STEP));
 
+  function holdText(r) {
+    const g = (r.panel && r.panel.gap) || "";
+    if (g.includes("lecture")) return "Les 15 minutes n'ont pas pu être lues, donc pas d'ordre.";
+    const bits = [];
+    if (g.includes("15m")) bits.push("les 15 minutes vont ailleurs");
+    if (g.includes("1h")) bits.push("l'heure va ailleurs");
+    if (g.includes("233")) bits.push("le prix n'est pas du bon côté de la moyenne 233");
+    if (bits.length) return "Pas d'ordre : " + bits.join(", ") + ".";
+    return "Le prix n'est pas au point d'entrée, donc pas d'ordre.";
+  }
   function card(r, p, i) {
     const mk = MK[r.id], pl = p.plan, sell = pl.dir < 0, w = winPct(p.rec);
     const ringc = w >= BE ? "var(--buy)" : "var(--warn)";
@@ -625,7 +638,7 @@ if (typeof document !== "undefined") (() => {
       ${head}
       <div><span class="call">${sell ? "Baissier" : "Haussier"}</span><span class="kind">Tendance, pas d'entrée</span></div>
       ${spark(r.spark)}
-      <p class="muted small">Le sens est là. ${r.panel && r.panel.strength === "faible" ? "Les 15 minutes ne vont pas dans le même sens, donc pas d'ordre." : "Le prix n'est pas au point d'entrée, donc pas d'ordre."}</p>
+      <p class="muted small">Le sens est là. ${holdText(r)}</p>
     </article>`;
     }
     const [rk, rl] = riskOf(r, p), loss = lotLoss(r, pl.dist);
@@ -650,7 +663,7 @@ if (typeof document !== "undefined") (() => {
         <b class="lvl">${rl}</b>
         <ul>
           <li>Perte si le stop est touché : ${lossTxt}.</li>
-          <li>${pl.tf === "15m" ? "Le sens vient des 4 heures. L'entrée vient des 15 minutes. Ce n'est pas le pourcentage de l'ancien calcul." : `Par le passé, ${Math.round(100 - w)} % de ces trades ont fini perdants ou à plat (${p.rec.n} trades).`}</li>
+          <li>${pl.tf === "15m" ? "Le cercle est l'ancienne lecture en 4 heures. Il ne mesure pas cet ordre en 15 minutes." : `Par le passé, ${Math.round(100 - w)} % de ces trades ont fini perdants ou à plat (${p.rec.n} trades).`}</li>
           <li>Résultat moyen par trade : ${avgTxt}${w < BE ? `, sous le seuil de ${num(BE, 0)} % : gagne souvent, perd en moyenne` : ""}.</li>
           <li>À fermer au plus tard ${esc(dayHm(pl.until * 1000))}.</li>
         </ul>
@@ -691,16 +704,20 @@ if (typeof document !== "undefined") (() => {
     const rest = items.filter(x => !eligible(x.p));
     const grid = $("#grid");
     grid.classList.toggle("fresh", !!fresh);
-    grid.innerHTML = ok.length ? ok.map((x, i) => card(x.r, x.p, i)).join("") : `<div class="glass empty">Aucun marché n'atteint ${MIN_WIN} % de trades gagnants en ce moment. Revenez à la prochaine bougie de 4 heures.</div>`;
+    grid.innerHTML = ok.length ? ok.map((x, i) => card(x.r, x.p, i)).join("") : `<div class="glass empty">Pas d'ordre en 15 minutes pour l'instant. Une fiche n'apparaît que pour un ordre, ou pour un marché dont l'ancienne lecture dépasse ${MIN_WIN} % de gagnants.</div>`;
     $("#others").innerHTML = rest.map(({ r, p }) => {
       const mk = MK[r.id], sens = p ? (p.plan.dir < 0 ? "Vente" : "Achat") + (p.kind === "signal" ? " sur signal confirmé" : " dans le sens de la tendance") : "";
       const why = !p ? (OTHER[r.state] || OTHER.neutre)(r) : p.rec.n < MIN_N ? `${sens}, mais trop peu de trades passés pour juger (${p.rec.n}).` : `${sens}, mais seulement ${Math.round(winPct(p.rec))} % de gagnants par le passé (${p.rec.n} trades).`;
       return `<li><b>${esc(mk.name)}</b><b>${r.price != null ? fmt(r.price, mk.dp) : "?"}</b><span>${esc(why)}</span></li>`;
     }).join("") || `<li><span>Tous les marchés sont au-dessus de ${MIN_WIN} %.</span></li>`;
     const conf = ok.filter(x => x.p.kind === "signal").length;
-    $("#headline").textContent = !reports.some(r => r.state !== "erreur") ? "Prix illisibles." : ok.length ? `${ok.length} marché${ok.length > 1 ? "s" : ""} à ${MIN_WIN} % ou plus.` : "Rien à proposer pour l'instant.";
+    const sensOnly = ok.length - conf;
+    $("#headline").textContent = !reports.some(r => r.state !== "erreur") ? "Prix illisibles."
+      : conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min.`
+      : sensOnly ? `${sensOnly} marché${sensOnly > 1 ? "s" : ""} en tendance, sans entrée.`
+      : "Rien à proposer pour l'instant.";
     $("#sub").textContent = !reports.some(r => r.state !== "erreur") ? "La source des prix ne répond pas. Vérifiez la connexion, puis actualisez."
-      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min, dans le sens des 4 heures. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
+      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min, dans le sens de l'heure et des 4 heures. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
   }
   let simAmt = store.get("bt.simAmt", 10), simMode = store.get("bt.simMode", "risk");
   /* Gain si l'objectif est atteint, perte si le stop est touché, moyenne d'après le passé */
@@ -714,7 +731,7 @@ if (typeof document !== "undefined") (() => {
       note = mode === "lev" ? `Position de ${num(amt * 50, 0)} $ (${units.toLocaleString("fr-FR", { maximumSignificantDigits: 3 })} unités).${loss > amt ? " Attention : la perte au stop dépasse votre mise, le compte serait vidé avant." : ""}` : `${units.toLocaleString("fr-FR", { maximumSignificantDigits: 3 })} unités achetées ou vendues.`; }
     const avg = p.rec.avg * loss, sg = x => (x >= 0 ? "+" : "−") + num(Math.abs(x), 2) + " $";
     box.querySelector("[data-sim=out]").innerHTML = `<div><dt>Objectif atteint</dt><dd class="g">${sg(gain)}</dd></div><div><dt>Stop touché</dt><dd class="l">${sg(-Math.min(loss, mode === "lev" ? amt : loss))}</dd></div><div><dt>En moyenne</dt><dd>${sg(avg)}</dd></div>`;
-    box.querySelector("[data-sim=note]").textContent = `${note} « En moyenne » : ce qu'un trade de ce type a rapporté en moyenne par le passé (${Math.round(winPct(p.rec))} % de gagnants), frais compris. Ce n'est pas une promesse.`;
+    box.querySelector("[data-sim=note]").textContent = `${note} « En moyenne » : ce qu'un trade de ce type a rapporté en moyenne par le passé (${Math.round(winPct(p.rec))} % de gagnants), frais compris. Ce n'est pas une promesse.${pl.tf === "15m" ? " Le gain « objectif atteint » est celui du TP1, pas du TP3." : ""}`;
   }
   document.addEventListener("input", e => {
     const box = e.target.closest(".sim"); if (!box) return;
@@ -801,6 +818,8 @@ if (typeof document !== "undefined") (() => {
                 if (gen === scanGen) Engine.attach15(mk, m15, row, Date.now() / 1000);
               } catch (err) {
                 if (gen !== scanGen || /annul/i.test(String(err.message))) return;
+                if (row && row.state === "signal") { row.state = "attente"; row.plan = null; }
+                if (row && row.dir) row.panel = { dir: row.dir, state: "tendance", strength: "faible", gap: "lecture" };
               }
             }
           } catch (e) {
