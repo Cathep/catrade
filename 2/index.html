@@ -185,7 +185,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
       <details>
         <summary>Comment lire une fiche</summary>
         <ol class="small">
-          <li><b>15 minutes</b> : l'ordre part seulement si les 15 minutes, l'heure et les 4 heures vont dans le même sens, et si le prix est du bon côté de la moyenne 233. Le stop est la moitié de la bougie du signal. Les objectifs sont à 1, 2 et 3 fois ce stop. Au premier, on sort la moitié. Au deuxième, un quart. Le reste va vers le troisième. Le stop écrit au départ ne change pas.</li>
+          <li><b>15 minutes</b> : l'ordre part seulement si les 15 minutes, l'heure et les 4 heures vont dans le même sens, et si le prix est du bon côté de la moyenne 233. Le stop est celui du repli. Les objectifs sont à 1, 2 et 3 fois ce stop. Au premier, on sort la moitié. Au deuxième, un quart. Le reste va vers le troisième. Le stop écrit au départ ne change pas.</li>
           <li>Le pourcentage est la part de trades gagnants de ce type sur ce marché, sur les ~80 derniers jours.</li>
           <li>Les trois objectifs sont à 1, 2 et 3 fois la distance du stop. Le stop du message ne change pas. Le pourcentage du cercle est le passé de ce type de repli, pas une promesse sur le troisième objectif.</li>
           <li>Le trade se ferme au plus tard au bout de 4 jours.</li>
@@ -361,7 +361,7 @@ const Engine = (() => {
     rep.state = "attente"; rep.near = Math.abs(rep.price - rep.e20) <= rep.atr;
     return rep;
   }
-  /* Entrée en 15 minutes. Le stop vaut la moitié de la bougie du signal. */
+  /* Entrée en 15 minutes, dans le sens de l'heure et des 4 heures. Le stop reste celui du repli. */
   function fold(bars, n) {
     const out = [], start = bars.length % n;
     for (let i = start; i + n <= bars.length; i += n) {
@@ -392,9 +392,7 @@ const Engine = (() => {
     let s = null, age = 0;
     for (age = 0; age <= 1; age++) { s = signalAt(P, i - age, weekend); if (s) break; }
     if (!s || s.dir !== rep.dir) return drop();
-    const bar = P.k[s.i], half = (bar.h - bar.l) / 2;
-    if (!(half > 0)) return drop();
-    const entry = bar.c, sl = entry - s.dir * half, dist = half;
+    const entry = s.entry, sl = s.sl, dist = s.dist;
     const after = closed.slice(s.i + 1).concat(live ? [live] : []);
     const hi = Math.max(entry, ...after.map(x => x.h)), lo = Math.min(entry, ...after.map(x => x.l));
     const price = last.c, prog = s.dir * (price - entry) / dist;
@@ -646,7 +644,7 @@ if (typeof document !== "undefined") (() => {
         <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}</dd></div>
         <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}</dd></div>
       </dl>
-      <p class="muted small">${pl.tf === "15m" ? `Direction ${sell ? "baissière" : "haussière"} · 15 min, 1 h et 4 h d'accord. Stop = moitié de la bougie. Au TP1, sortir la moitié. Au TP2, un quart. Le reste vers le TP3.` : `Confluence ${pl.conf}/8 · H4`}</p>
+      <p class="muted small">${pl.tf === "15m" ? `Direction ${sell ? "baissière" : "haussière"} · 15 min, 1 h et 4 h d'accord. Au TP1, sortir la moitié. Au TP2, un quart. Le reste vers le TP3.` : `Confluence ${pl.conf}/8 · H4`}</p>
       ${shifted ? `<p class="muted small">Entre à ${fmt(pl.entry, mk.dp)}, pas au prix actuel.</p>` : ""}
       <div class="risk" data-r="${rk}">
         <b class="lvl">${rl}</b>
