@@ -163,7 +163,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
 
   <section class="hero glass" aria-live="polite">
     <h2 id="headline">Lecture des marchés.</h2>
-    <p id="sub">Un ordre n'apparaît qu'en 15 minutes, dans le sens de l'heure et des 4 heures. Les autres fiches donnent seulement le sens.</p>
+    <p id="sub">Un ordre est en 15 minutes. Il reste affiché après le TP1 et le TP2, jusqu'au TP3 ou au stop. La force peut être faible.</p>
     <p class="status muted" id="status" role="status"></p>
   </section>
 
@@ -185,7 +185,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
       <details>
         <summary>Comment lire une fiche</summary>
         <ol class="small">
-          <li><b>15 minutes</b> : l'ordre part seulement si les 15 minutes, l'heure et les 4 heures vont dans le même sens, et si le prix est du bon côté de la moyenne 233. Le stop est celui du repli. Les objectifs sont à 1, 2 et 3 fois ce stop. Au premier, on sort la moitié. Au deuxième, un quart. Le reste va vers le troisième. Le stop écrit au départ ne change pas.</li>
+          <li><b>15 minutes</b> : deux cas. Le repli, dans le sens des 4 heures. Ou le re-entry : une grosse bougie qui repart dans l'autre sens après une poussée. Sur l'or filmé, le tableau disait baissier et faible (5/11), le volume lisait 99,1 %, et l'ordre était quand même un achat, marqué re-entry. Le stop de ce re-entry est la moitié de cette bougie. Les objectifs sont à 1, 2 et 3 fois ce stop. Au TP1, on sécurise une partie. Au TP2, un quart. Le reste va vers le TP3. Le stop écrit au départ ne bouge pas, même après le TP2. La fiche reste tant que le TP3 ou le stop n'est pas touché.</li>
           <li>Le cercle est l'ancienne lecture en 4 heures, sur les ~80 derniers jours. Il ne mesure pas l'ordre en 15 minutes.</li>
           <li>La date « à fermer au plus tard » écrite sur la fiche est la bonne. Pour un ordre en 15 minutes, c'est environ 8 heures après le signal.</li>
         </ol>
@@ -196,14 +196,14 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
           <dt>Stop (SL)</dt><dd>Le prix où le trade se ferme tout seul pour limiter la perte.</dd>
           <dt>Objectif (TP)</dt><dd>Le prix où le trade se ferme tout seul pour encaisser le gain.</dd>
           <dt>Pip</dt><dd>La plus petite unité courante d'une devise : 0,0001 sur EUR/USD.</dd>
-          <dt>R</dt><dd>La perte prévue si le stop est touché. Un gagnant rapporte 0,75 R, un perdant coûte 1 R.</dd>
+          <dt>R</dt><dd>La perte prévue si le stop est touché. Sur un ordre en 15 minutes, le TP1 vaut 1 R, le TP2 vaut 2 R, le TP3 vaut 3 R.</dd>
           <dt>Lot</dt><dd>La taille du trade. Sur les devises, 0,01 lot vaut environ 0,10 $ par pip.</dd>
         </dl>
       </details>
     </section>
   </div>
 
-  <footer class="glass">CATRADE 2. Un ordre est en 15 minutes, et seulement si l'heure et les 4 heures vont dans le même sens. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
+  <footer class="glass">CATRADE 2. Un ordre est en 15 minutes : repli dans le sens des 4 heures, ou re-entry après une poussée. La fiche reste après le TP1 et le TP2. Le stop ne bouge pas. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
 </div>
 
 <script>
@@ -360,7 +360,34 @@ const Engine = (() => {
     rep.state = "attente"; rep.near = Math.abs(rep.price - rep.e20) <= rep.atr;
     return rep;
   }
-  /* Entrée en 15 minutes, dans le sens de l'heure et des 4 heures. Le stop reste celui du repli. */
+  /* Re-entry : grosse bougie qui repart contre la poussée d'avant.
+     Le stop est la moitié de cette bougie, comme l'achat or 3689,21 / stop 3675,06. */
+  function reentryAt(P, i, weekend) {
+    if (i < 8 || i >= P.k.length) return null;
+    const k = P.k, b = k[i], a = P.atr[i], range = b.h - b.l;
+    if (!(range > 0) || !(a > 0)) return null;
+    if (weekend && fxBlocked(b.t + 900)) return null;
+    let maxR = 0;
+    for (let j = i - 7; j <= i; j++) maxR = Math.max(maxR, k[j].h - k[j].l);
+    if (range + 1e-9 < maxR) return null;
+    if (range < 0.8 * a) return null;
+    const body = Math.abs(b.c - b.o) / range;
+    if (body < 0.55) return null;
+    const up = b.c >= b.o;
+    const pos = up ? (b.c - b.l) / range : (b.h - b.c) / range;
+    if (pos < 0.7) return null;
+    if (up ? b.c <= k[i - 1].c : b.c >= k[i - 1].c) return null;
+    let opp = 0;
+    for (let j = i - 6; j < i; j++) {
+      if (up ? k[j].c < k[j - 1].c : k[j].c > k[j - 1].c) opp++;
+    }
+    if (opp < 3) return null;
+    const dir = up ? 1 : -1, dist = range / 2;
+    if (dist > 4 * a) return null;
+    return { i, t: b.t, dir, kind: "re-entry", entry: b.c, dist, sl: b.c - dir * dist, atr: a };
+  }
+  /* Entrée en 15 minutes. Le repli suit les 4 heures. Le re-entry peut aller contre.
+     La fiche reste après TP1 et TP2. Elle part seulement au stop ou au TP3. */
   function fold(bars, n) {
     const out = [], start = bars.length % n;
     for (let i = start; i + n <= bars.length; i += n) {
@@ -375,45 +402,69 @@ const Engine = (() => {
     return c > b && a > b ? 1 : c < b && a < b ? -1 : 0;
   }
   function attach15(mk, raw, rep, now) {
-    if (!rep || !rep.dir || !Array.isArray(raw) || raw.length < CFG.warm + 5) return rep;
+    if (!rep || !Array.isArray(raw) || raw.length < 40) return rep;
     const step = 900, last = raw[raw.length - 1];
     const live = last.t + step > now ? last : null;
     const closed = live ? raw.slice(0, -1) : raw;
-    if (closed.length < CFG.warm + 2) return rep;
+    if (closed.length < 40) return rep;
     const weekend = mk.cls === "fx" || mk.cls === "gold";
     const P = prep(closed), i = closed.length - 1, d15 = trend(P, i);
     const h1 = prep(fold(closed, 4)), dH1 = sideOf(h1, h1.c.length - 1);
     const e233 = ema(P.c, 233), slow = e233[i], fast = P.e20[i];
-    const with233 = slow != null && fast != null && (rep.dir > 0 ? P.c[i] > slow && fast > slow : P.c[i] < slow && fast < slow);
+    const with233 = !!(rep.dir && slow != null && fast != null && (rep.dir > 0 ? P.c[i] > slow && fast > slow : P.c[i] < slow && fast < slow));
     const gaps = [];
-    if (d15 !== rep.dir) gaps.push("15m");
-    if (dH1 !== rep.dir) gaps.push("1h");
-    if (!with233) gaps.push("233");
-    rep.panel = { dir: rep.dir, state: "tendance", strength: gaps.length ? "faible" : "forte", gap: gaps.join(" ") };
-    const drop = () => { if (rep.state === "signal") { rep.state = "attente"; rep.plan = null; } return rep; };
-    if (gaps.length) return drop();
-    let s = null, age = 0;
-    for (age = 0; age <= 1; age++) { s = signalAt(P, i - age, weekend); if (s) break; }
-    if (!s || s.dir !== rep.dir) return drop();
-    const entry = s.entry, sl = s.sl, dist = s.dist;
-    const after = closed.slice(s.i + 1).concat(live ? [live] : []);
-    const hi = Math.max(entry, ...after.map(x => x.h)), lo = Math.min(entry, ...after.map(x => x.l));
-    const price = last.c, prog = s.dir * (price - entry) / dist;
-    if ((s.dir > 0 ? lo <= sl : hi >= sl) || (s.dir > 0 ? hi >= entry + dist : lo <= entry - dist)) return drop();
-    if (prog > 0.35 || prog < -0.3) return drop();
-    rep.state = "signal"; rep.why = null; rep.price = price; rep.score = 3;
-    rep.plan = {
-      dir: s.dir, kind: "repli", tf: "15m", entry, sl,
-      tp: entry + s.dir * dist, tp1: entry + s.dir * dist, tp2: entry + s.dir * dist * 2, tp3: entry + s.dir * dist * 3,
-      dist, age, prog, firedAt: s.t + step, until: s.t + step * 32, costR: mk.cost * entry / dist
+    if (rep.dir && d15 !== rep.dir) gaps.push("15m");
+    if (rep.dir && dH1 !== rep.dir) gaps.push("1h");
+    if (rep.dir && !with233) gaps.push("233");
+    rep.panel = { dir: rep.dir || d15 || 0, state: "tendance", strength: gaps.length ? "faible" : "forte", gap: gaps.join(" ") };
+    const alive = s => {
+      const after = closed.slice(s.i + 1).concat(live ? [live] : []);
+      let hit = 0;
+      for (const bar of after) {
+        const stopped = s.dir > 0 ? bar.l <= s.sl : bar.h >= s.sl;
+        const reached = s.dir > 0 ? (bar.h - s.entry) / s.dist : (s.entry - bar.l) / s.dist;
+        if (stopped) return null;
+        if (reached >= 3) return null;
+        if (reached >= 2) hit = 2;
+        else if (reached >= 1) hit = Math.max(hit, 1);
+      }
+      return hit;
     };
+    let chosen = null;
+    for (let age = 0; age <= 32 && i - age >= 8; age++) {
+      const idx = i - age;
+      let s = null;
+      if (rep.dir) {
+        const w = signalAt(P, idx, weekend);
+        if (w && w.dir === rep.dir) s = w;
+      }
+      if (!s) s = reentryAt(P, idx, weekend);
+      if (!s) continue;
+      const hit = alive(s);
+      if (hit == null) continue;
+      const entry = s.entry, dist = s.dist, price = last.c;
+      chosen = {
+        dir: s.dir, kind: s.kind, tf: "15m", entry, sl: s.sl,
+        tp: entry + s.dir * dist, tp1: entry + s.dir * dist, tp2: entry + s.dir * dist * 2, tp3: entry + s.dir * dist * 3,
+        dist, age, hit, prog: s.dir * (price - entry) / dist,
+        firedAt: s.t + step, until: s.t + step + 32 * step, costR: mk.cost * entry / dist
+      };
+      break;
+    }
+    if (!chosen) {
+      if (rep.state === "signal") { rep.state = "attente"; rep.plan = null; }
+      return rep;
+    }
+    rep.state = "signal"; rep.why = null; rep.price = last.c;
+    rep.score = chosen.kind === "re-entry" ? 2 : (gaps.length ? 2 : 3);
+    rep.plan = chosen;
     return rep;
   }
   /* Signaux actifs, du meilleur au moins bon */
   const rank = reports => reports.filter(r => r.state === "signal").sort((a, b) => b.score - a.score || a.plan.age - b.plan.age || a.plan.costR - b.plan.costR);
   const overall = reports => stats([].concat(...reports.map(r => r.trades || [])));
   const breakEven = () => 1 / (1 + CFG.rr);
-  return { STEP, CFG, mean, median, ema, prep, trend, volRatio, fxBlocked, signalAt, backtest, backtestTrend, stats, evaluate, attach15, rank, overall, breakEven };
+  return { STEP, CFG, mean, median, ema, prep, trend, volRatio, fxBlocked, signalAt, reentryAt, backtest, backtestTrend, stats, evaluate, attach15, rank, overall, breakEven };
 })();
 /* ===== FIN DU MOTEUR ===== */
 
@@ -616,12 +667,20 @@ if (typeof document !== "undefined") (() => {
   function holdText(r) {
     const g = (r.panel && r.panel.gap) || "";
     if (g.includes("lecture")) return "Les 15 minutes n'ont pas pu être lues, donc pas d'ordre.";
+    return "Pas de bougie d'entrée en 15 minutes pour l'instant.";
+  }
+  function orderLine(r, pl) {
     const bits = [];
-    if (g.includes("15m")) bits.push("les 15 minutes vont ailleurs");
-    if (g.includes("1h")) bits.push("l'heure va ailleurs");
-    if (g.includes("233")) bits.push("le prix n'est pas du bon côté de la moyenne 233");
-    if (bits.length) return "Pas d'ordre : " + bits.join(", ") + ".";
-    return "Le prix n'est pas au point d'entrée, donc pas d'ordre.";
+    if (pl.kind === "re-entry") bits.push("Re-entry");
+    bits.push(pl.dir < 0 ? "vente" : "achat");
+    if (r.panel && r.panel.dir && r.panel.dir !== pl.dir) bits.push("contre le sens des 4 heures");
+    else if (r.panel && r.panel.strength === "faible") bits.push("force faible");
+    else if (pl.tf === "15m") bits.push("15 min, 1 h et 4 h d'accord");
+    let s = bits.join(" · ");
+    s += ". Au TP1, on sécurise une partie. Au TP2, un quart. Le reste vers le TP3. Le stop ne bouge pas.";
+    if (pl.hit >= 2) s += " TP1 et TP2 déjà touchés.";
+    else if (pl.hit >= 1) s += " TP1 déjà touché.";
+    return s;
   }
   function card(r, p, i) {
     const mk = MK[r.id], pl = p.plan, sell = pl.dir < 0, w = winPct(p.rec);
@@ -648,16 +707,16 @@ if (typeof document !== "undefined") (() => {
     const shifted = Math.abs(r.price - pl.entry) > Math.pow(10, -mk.dp);
     return `<article class="card glass" data-dir="${pl.dir}" data-choice="${ch || ""}" style="--i:${i}">
       ${head}
-      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">${pl.tf === "15m" ? "15 min" : "3 objectifs"}</span></div>
+      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">${pl.kind === "re-entry" ? "Re-entry" : pl.tf === "15m" ? "15 min" : "3 objectifs"}</span></div>
       ${spark(r.spark)}
       <dl class="lv">
         <div><dt>Entrée</dt><dd>${fmt(pl.entry, mk.dp)}</dd></div>
         <div><dt>Stop</dt><dd class="sl">${fmt(pl.sl, mk.dp)}</dd><span>${distTxt(mk, pl.dist)}</span></div>
-        <div><dt>TP1</dt><dd class="tp">${fmt(pl.tp1, mk.dp)}</dd></div>
-        <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}</dd></div>
-        <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}</dd></div>
+        <div><dt>TP1</dt><dd class="tp">${fmt(pl.tp1, mk.dp)}${pl.hit >= 1 ? " · touché" : ""}</dd></div>
+        <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}${pl.hit >= 2 ? " · touché" : ""}</dd></div>
+        <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}${pl.hit >= 3 ? " · touché" : ""}</dd></div>
       </dl>
-      <p class="muted small">${pl.tf === "15m" ? `Direction ${sell ? "baissière" : "haussière"} · 15 min, 1 h et 4 h d'accord. Au TP1, sortir la moitié. Au TP2, un quart. Le reste vers le TP3.` : `Confluence ${pl.conf}/8 · H4`}</p>
+      <p class="muted small">${pl.tf === "15m" ? orderLine(r, pl) : `Confluence ${pl.conf}/8 · H4`}</p>
       ${shifted ? `<p class="muted small">Entre à ${fmt(pl.entry, mk.dp)}, pas au prix actuel.</p>` : ""}
       <div class="risk" data-r="${rk}">
         <b class="lvl">${rl}</b>
@@ -717,7 +776,7 @@ if (typeof document !== "undefined") (() => {
       : sensOnly ? `${sensOnly} marché${sensOnly > 1 ? "s" : ""} en tendance, sans entrée.`
       : "Rien à proposer pour l'instant.";
     $("#sub").textContent = !reports.some(r => r.state !== "erreur") ? "La source des prix ne répond pas. Vérifiez la connexion, puis actualisez."
-      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min, dans le sens de l'heure et des 4 heures. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
+      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min. La fiche reste après le TP1 et le TP2. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
   }
   let simAmt = store.get("bt.simAmt", 10), simMode = store.get("bt.simMode", "risk");
   /* Gain si l'objectif est atteint, perte si le stop est touché, moyenne d'après le passé */
@@ -749,7 +808,11 @@ if (typeof document !== "undefined") (() => {
   function signalText(name, p, dp) {
     const tf = p.tf === "15m" ? "15 min" : "H4";
     const sens = p.dir < 0 ? "VENTE" : "ACHAT";
-    const extra = p.tf === "15m" ? "Direction " + (p.dir < 0 ? "baissière" : "haussière") + "\n15 min, 1 h et 4 h d'accord\nAu TP1 sortir la moitié, au TP2 un quart, le reste vers le TP3" : "Confluence " + p.conf + "/8";
+    const extra = p.kind === "re-entry"
+      ? "Re-entry\nAu TP1 sécuriser une partie, au TP2 un quart, le reste vers le TP3\nLe stop ne bouge pas"
+      : p.tf === "15m"
+        ? "Au TP1 sécuriser une partie, au TP2 un quart, le reste vers le TP3\nLe stop ne bouge pas"
+        : "Confluence " + p.conf + "/8";
     return `${sens} ${name} · ${tf}\n${extra}\nEntrée ${fmt(p.entry, dp)}\nStop ${fmt(p.sl, dp)}\nTP1 ${fmt(p.tp1, dp)}\nTP2 ${fmt(p.tp2, dp)}\nTP3 ${fmt(p.tp3, dp)}`;
   }
   function pushNote(key, title, body) {
@@ -768,8 +831,17 @@ if (typeof document !== "undefined") (() => {
       const p = r.plan;
       if (!p.tp1 || (p.tf !== "15m" && (p.conf || 0) < 4)) continue;
       const mk = MK[r.id], key = r.id + ":" + p.firedAt, tf = p.tf === "15m" ? "15 min" : "H4";
-      if (!known.has(key)) known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: 0, tf });
-      pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · ${tf}`, signalText(mk.name, p, mk.dp));
+      if (!known.has(key)) {
+        let already = 0;
+        if (r && r.price != null) {
+          const moved = p.dir * (r.price - p.entry);
+          if (moved >= p.dist * 2) already = 2;
+          else if (moved >= p.dist) already = 1;
+        }
+        known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: already, tf });
+        if (already === 0) pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · ${tf}`, signalText(mk.name, p, mk.dp));
+        else pushNote(key + ":tp" + already, `TP${already} DÉJÀ TOUCHÉ · ${mk.name}`, signalText(mk.name, p, mk.dp));
+      }
     }
     const next = [];
     for (const o of known.values()) {
