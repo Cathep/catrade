@@ -692,7 +692,8 @@ if (typeof document !== "undefined") (() => {
     else { type = "Sell stop"; wait = "Ordre en attente. Le prix doit descendre jusqu'à l'entrée. Si tu mets Sell limit, la plateforme refuse."; }
     const targets = [["TP1", pl.tp1], ["TP2", pl.tp2], ["TP3", pl.tp3]];
     const beyond = (v) => sell ? v < Math.min(price, e) : v > Math.max(price, e);
-    return { type, wait, ok: targets.filter(([, v]) => beyond(v)), skip: targets.filter(([, v]) => !beyond(v)) };
+    const dead = sell ? price >= pl.sl : price <= pl.sl;
+    return { type, wait, dead, ok: targets.filter(([, v]) => beyond(v)), skip: targets.filter(([, v]) => !beyond(v)) };
   }
   function card(r, p, i) {
     const mk = MK[r.id], pl = p.plan, sell = pl.dir < 0, w = winPct(p.rec);
@@ -731,7 +732,9 @@ if (typeof document !== "undefined") (() => {
         <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}${pl.hit >= 2 ? " · touché" : ""}</dd></div>
         <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}${pl.hit >= 3 ? " · touché" : ""}</dd></div>
       </dl>
-      <p class="muted small"><b>${esc(place.type)}</b>. ${esc(place.wait)} Prix ${dot(pl.entry, mk.dp)}, stop ${dot(pl.sl, mk.dp)}, objectif ${esc(tpTxt)}. Écris le point, pas la virgule.${esc(skipTxt)}</p>
+      <p class="muted small">${place.dead
+        ? "Ne place pas. Le prix est déjà au-delà du stop, l'ordre est fini. Le bouton Placer reste gris quand le type d'ordre ne correspond plus au prix."
+        : `<b>${esc(place.type)}</b>. ${esc(place.wait)} Prix ${dot(pl.entry, mk.dp)}, stop ${dot(pl.sl, mk.dp)}, objectif ${esc(tpTxt)}. Écris le point, pas la virgule.${esc(skipTxt)}`}</p>
       <p class="muted small">${pl.tf === "15m" ? orderLine(r, pl) : `Confluence ${pl.conf}/8 · H4`}</p>
       ${shifted ? `<p class="muted small">L'ordre reste en attente tant que le prix n'a pas touché ${fmt(pl.entry, mk.dp)}.</p>` : ""}
       <div class="risk" data-r="${rk}">
