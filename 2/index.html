@@ -163,7 +163,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
 
   <section class="hero glass" aria-live="polite">
     <h2 id="headline">Lecture des marchés.</h2>
-    <p id="sub">Un ordre est en 15 minutes. Il reste affiché après le TP1 et le TP2, jusqu'au TP3 ou au stop. La force peut être faible.</p>
+    <p id="sub">Un ordre est en 15 minutes, tant que le prix n'a pas touché le TP1 ni le stop. Après, on ne le propose plus.</p>
     <p class="status muted" id="status" role="status"></p>
   </section>
 
@@ -185,7 +185,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
       <details>
         <summary>Comment lire une fiche</summary>
         <ol class="small">
-          <li><b>15 minutes</b> : deux cas. Le repli, dans le sens des 4 heures. Ou le re-entry : une grosse bougie qui repart dans l'autre sens après une poussée. Sur l'or filmé, le tableau disait baissier et faible (5/11), le volume lisait 99,1 %, et l'ordre était quand même un achat, marqué re-entry. Le stop de ce re-entry est la moitié de cette bougie. Les objectifs sont à 1, 2 et 3 fois ce stop. Au TP1, on sécurise une partie. Au TP2, un quart. Le reste va vers le TP3. Le stop écrit au départ ne bouge pas, même après le TP2. La fiche reste tant que le TP3 ou le stop n'est pas touché.</li>
+          <li><b>15 minutes</b> : deux cas. Le repli, dans le sens des 4 heures. Ou le re-entry : une grosse bougie qui repart dans l'autre sens après une poussée. Sur l'or filmé, le tableau disait baissier et faible, et l'ordre était quand même un achat. Sur le bitcoin filmé, le tableau disait baissier et très fort, et l'ordre était une vente dans ce sens. Le stop du re-entry est la moitié de la bougie. Les objectifs sont à 1, 2 et 3 fois ce stop. La fiche disparaît dès que le TP1 ou le stop est touché : ces vidéos montraient un trade déjà ouvert, pas un nouvel ordre à placer.</li>
           <li>Le cercle est l'ancienne lecture en 4 heures, sur les ~80 derniers jours. Il ne mesure pas l'ordre en 15 minutes.</li>
           <li>La date « à fermer au plus tard » écrite sur la fiche est la bonne. Pour un ordre en 15 minutes, c'est environ 8 heures après le signal.</li>
         </ol>
@@ -203,7 +203,7 @@ footer{padding:1rem 1.125rem;color:var(--muted);font-size:.875rem}
     </section>
   </div>
 
-  <footer class="glass">CATRADE 2. Un ordre est en 15 minutes : repli dans le sens des 4 heures, ou re-entry après une poussée. La fiche reste après le TP1 et le TP2. Le stop ne bouge pas. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
+  <footer class="glass">CATRADE 2. Un ordre est en 15 minutes : repli dans le sens des 4 heures, ou re-entry après une poussée. Il disparaît dès que le TP1 ou le stop est touché. Forex, or et cryptos viennent de Kraken. Volatility, Boom, Crash, Jump, Step et les indices viennent de Deriv. Ce n'est pas une prédiction et ce n'est pas un gain garanti. Vous décidez et vous passez l'ordre vous-même. Commencez en compte démo.</footer>
 </div>
 
 <script>
@@ -387,7 +387,7 @@ const Engine = (() => {
     return { i, t: b.t, dir, kind: "re-entry", entry: b.c, dist, sl: b.c - dir * dist, atr: a };
   }
   /* Entrée en 15 minutes. Le repli suit les 4 heures. Le re-entry peut aller contre.
-     La fiche reste après TP1 et TP2. Elle part seulement au stop ou au TP3. */
+     On ne propose l'ordre que tant qu'on peut encore le placer : ni TP1, ni stop. */
   function fold(bars, n) {
     const out = [], start = bars.length % n;
     for (let i = start; i + n <= bars.length; i += n) {
@@ -418,20 +418,18 @@ const Engine = (() => {
     if (rep.dir && !with233) gaps.push("233");
     rep.panel = { dir: rep.dir || d15 || 0, state: "tendance", strength: gaps.length ? "faible" : "forte", gap: gaps.join(" ") };
     const alive = s => {
+      const price = last.c;
+      if (s.dir > 0 ? price <= s.sl || price >= s.entry + s.dist : price >= s.sl || price <= s.entry - s.dist) return null;
       const after = closed.slice(s.i + 1).concat(live ? [live] : []);
-      let hit = 0;
       for (const bar of after) {
         const stopped = s.dir > 0 ? bar.l <= s.sl : bar.h >= s.sl;
         const reached = s.dir > 0 ? (bar.h - s.entry) / s.dist : (s.entry - bar.l) / s.dist;
-        if (stopped) return null;
-        if (reached >= 3) return null;
-        if (reached >= 2) hit = 2;
-        else if (reached >= 1) hit = Math.max(hit, 1);
+        if (stopped || reached >= 1) return null;
       }
-      return hit;
+      return 0;
     };
     let chosen = null;
-    for (let age = 0; age <= 32 && i - age >= 8; age++) {
+    for (let age = 0; age <= 8 && i - age >= 8; age++) {
       const idx = i - age;
       let s = null;
       if (rep.dir) {
@@ -795,7 +793,7 @@ if (typeof document !== "undefined") (() => {
       : sensOnly ? `${sensOnly} marché${sensOnly > 1 ? "s" : ""} en tendance, sans entrée.`
       : "Rien à proposer pour l'instant.";
     $("#sub").textContent = !reports.some(r => r.state !== "erreur") ? "La source des prix ne répond pas. Vérifiez la connexion, puis actualisez."
-      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min. La fiche reste après le TP1 et le TP2. ` : "Aucun point d'entrée en 15 min. "}Les autres fiches donnent le sens, pas une entrée.`;
+      : `${conf ? `${conf} ordre${conf > 1 ? "s" : ""} en 15 min, encore plaçable. ` : "Aucun point d'entrée en 15 min. "}Dès que le TP1 ou le stop est touché, l'ordre disparaît.`;
   }
   let simAmt = store.get("bt.simAmt", 10), simMode = store.get("bt.simMode", "risk");
   /* Gain si l'objectif est atteint, perte si le stop est touché, moyenne d'après le passé */
