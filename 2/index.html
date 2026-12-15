@@ -682,6 +682,18 @@ if (typeof document !== "undefined") (() => {
     else if (pl.hit >= 1) s += " TP1 déjà touché.";
     return s;
   }
+  const dot = (v, dp) => Number(v).toFixed(dp);
+  function placeInfo(r, pl) {
+    const price = r.price, e = pl.entry, sell = pl.dir < 0;
+    let type, wait;
+    if (!sell && price > e) { type = "Buy limit"; wait = "Ordre en attente. Le prix doit redescendre jusqu'à l'entrée. Si tu mets Buy stop, la plateforme refuse."; }
+    else if (!sell) { type = "Buy stop"; wait = "Ordre en attente. Le prix doit monter jusqu'à l'entrée. Si tu mets Buy limit, la plateforme refuse."; }
+    else if (price < e) { type = "Sell limit"; wait = "Ordre en attente. Le prix doit monter jusqu'à l'entrée. Si tu mets Sell stop, la plateforme refuse."; }
+    else { type = "Sell stop"; wait = "Ordre en attente. Le prix doit descendre jusqu'à l'entrée. Si tu mets Sell limit, la plateforme refuse."; }
+    const targets = [["TP1", pl.tp1], ["TP2", pl.tp2], ["TP3", pl.tp3]];
+    const beyond = (v) => sell ? v < Math.min(price, e) : v > Math.max(price, e);
+    return { type, wait, ok: targets.filter(([, v]) => beyond(v)), skip: targets.filter(([, v]) => !beyond(v)) };
+  }
   function card(r, p, i) {
     const mk = MK[r.id], pl = p.plan, sell = pl.dir < 0, w = winPct(p.rec);
     const ringc = w >= BE ? "var(--buy)" : "var(--warn)";
@@ -705,9 +717,12 @@ if (typeof document !== "undefined") (() => {
     const avg = p.rec.avg, avgTxt = (avg >= 0 ? "+" : "−") + num(Math.abs(avg), 2) + " R";
     const lossTxt = loss != null ? `${num(loss, 2)} $ avec 0,01 lot` : `${distTxt(mk, pl.dist)} par unité`;
     const shifted = Math.abs(r.price - pl.entry) > Math.pow(10, -mk.dp);
+    const place = placeInfo(r, pl);
+    const skipTxt = place.skip.length ? ` Ne mets pas ${place.skip.map(([n, v]) => n + " " + dot(v, mk.dp)).join(", ")} : le prix est déjà passé, la plateforme refuse tout l'ordre.` : "";
+    const tpTxt = place.ok.length ? place.ok.map(([n, v]) => `${n} ${dot(v, mk.dp)}`).join(", ") : "aucun objectif encore devant le prix";
     return `<article class="card glass" data-dir="${pl.dir}" data-choice="${ch || ""}" style="--i:${i}">
       ${head}
-      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">${pl.kind === "re-entry" ? "Re-entry" : pl.tf === "15m" ? "15 min" : "3 objectifs"}</span></div>
+      <div><span class="call">${sell ? "Vendre" : "Acheter"}</span><span class="kind ok">${esc(place.type)}</span></div>
       ${spark(r.spark)}
       <dl class="lv">
         <div><dt>Entrée</dt><dd>${fmt(pl.entry, mk.dp)}</dd></div>
@@ -716,8 +731,9 @@ if (typeof document !== "undefined") (() => {
         <div><dt>TP2</dt><dd class="tp">${fmt(pl.tp2, mk.dp)}${pl.hit >= 2 ? " · touché" : ""}</dd></div>
         <div><dt>TP3</dt><dd class="tp">${fmt(pl.tp3, mk.dp)}${pl.hit >= 3 ? " · touché" : ""}</dd></div>
       </dl>
+      <p class="muted small"><b>${esc(place.type)}</b>. ${esc(place.wait)} Prix ${dot(pl.entry, mk.dp)}, stop ${dot(pl.sl, mk.dp)}, objectif ${esc(tpTxt)}. Écris le point, pas la virgule.${esc(skipTxt)}</p>
       <p class="muted small">${pl.tf === "15m" ? orderLine(r, pl) : `Confluence ${pl.conf}/8 · H4`}</p>
-      ${shifted ? `<p class="muted small">Entre à ${fmt(pl.entry, mk.dp)}, pas au prix actuel.</p>` : ""}
+      ${shifted ? `<p class="muted small">L'ordre reste en attente tant que le prix n'a pas touché ${fmt(pl.entry, mk.dp)}.</p>` : ""}
       <div class="risk" data-r="${rk}">
         <b class="lvl">${rl}</b>
         <ul>
@@ -805,9 +821,16 @@ if (typeof document !== "undefined") (() => {
     store.set("bt.choices", choices); render(false);
   }
 
-  function signalText(name, p, dp) {
+  function signalText(name, p, dp, price) {
     const tf = p.tf === "15m" ? "15 min" : "H4";
     const sens = p.dir < 0 ? "VENTE" : "ACHAT";
+    let type = sens;
+    if (price != null) {
+      const info = placeInfo({ price }, p);
+      const tps = info.ok.map(([n, v]) => n + " " + dot(v, dp)).join("\n");
+      const skip = info.skip.length ? "\nNe pas mettre " + info.skip.map(([n, v]) => n + " " + dot(v, dp)).join(", ") : "";
+      return `${info.type} ${name} · ${tf}\nPrix ${dot(p.entry, dp)}\nStop ${dot(p.sl, dp)}\n${tps || "Pas d'objectif devant le prix"}${skip}\nÉcrire le point, pas la virgule.`;
+    }
     const extra = p.kind === "re-entry"
       ? "Re-entry\nAu TP1 sécuriser une partie, au TP2 un quart, le reste vers le TP3\nLe stop ne bouge pas"
       : p.tf === "15m"
@@ -839,8 +862,8 @@ if (typeof document !== "undefined") (() => {
           else if (moved >= p.dist) already = 1;
         }
         known.set(key, { key, id: r.id, name: mk.name, dir: p.dir, entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, tp3: p.tp3, dp: mk.dp, hit: already, tf });
-        if (already === 0) pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · ${tf}`, signalText(mk.name, p, mk.dp));
-        else pushNote(key + ":tp" + already, `TP${already} DÉJÀ TOUCHÉ · ${mk.name}`, signalText(mk.name, p, mk.dp));
+        if (already === 0) pushNote(key, `${p.dir < 0 ? "VENTE" : "ACHAT"} ${mk.name} · ${tf}`, signalText(mk.name, p, mk.dp, r.price));
+        else pushNote(key + ":tp" + already, `TP${already} DÉJÀ TOUCHÉ · ${mk.name}`, signalText(mk.name, p, mk.dp, r.price));
       }
     }
     const next = [];
@@ -927,7 +950,7 @@ if (typeof document !== "undefined") (() => {
     else if (b.dataset.copy) {
       const id = b.dataset.copy.split(":")[0], r = reports.find(x => x.id === id), p = r && r.plan;
       if (!p || !p.tp1) return;
-      const text = signalText(MK[r.id].name, p, MK[r.id].dp);
+      const text = signalText(MK[r.id].name, p, MK[r.id].dp, r.price);
       const done = () => { $("#notifMsg").textContent = "Niveaux copiés."; };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => { $("#notifMsg").textContent = text; });
       else $("#notifMsg").textContent = text;
